@@ -179,6 +179,8 @@ class ProfilerWindow(QMainWindow):
         self.qa_smooth.triggered.connect(self.smoothElevations)
         self.qa_smoothAll.triggered.connect(lambda checked: self.smoothElevations(all_channels=True))
         self.qa_recalculateGradients.triggered.connect(self.recalculateGradients)
+        self.qa_deleteKP.triggered.connect(self.deleteKnickpoints)
+        self.qa_deleteReg.triggered.connect(self.deleteRegressions)
 
     def _create_toolbar(self):
         """
@@ -971,7 +973,7 @@ class ProfilerWindow(QMainWindow):
                 self.addKP(canal, ind, self.kp_type)
 
             # Rigth button >> Remove knickpoint
-            elif event.mouseevent.button==3:
+            elif event.mouseevent.button==3 and len(canal._kp) > 0:
                 kps = canal._kp[:, 0]
                 diffs = np.abs(kps - ind)
                 min_kp = np.min(diffs)
@@ -1272,6 +1274,46 @@ class ProfilerWindow(QMainWindow):
         self.current_regression = []
         self.saved = False
         self._draw()
+
+    def deleteKnickpoints(self):
+        self._deleteProfileAnnotations("Delete knickpoints", "knickpoints", "_kp", self.kpVl, self.updateKPLayer)
+
+    def deleteRegressions(self):
+        self._deleteProfileAnnotations("Delete regressions", "regressions", "_regressions", self.regVl, self.updateRegLayer)
+
+    def _deleteProfileAnnotations(self, title, annotations, attribute, layer, update_layer):
+        if self.n_channels == 0:
+            return
+
+        dialog = QMessageBox(QMessageBox.Question, title, f"Delete {annotations} from which profiles?", parent=self)
+        current = dialog.addButton("Current profile", QMessageBox.DestructiveRole)
+        all_profiles = dialog.addButton("All profiles", QMessageBox.DestructiveRole)
+        cancel = dialog.addButton(QMessageBox.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec_()
+
+        if dialog.clickedButton() is all_profiles:
+            channels = self.channels
+        elif dialog.clickedButton() is current:
+            channels = [self.channels[self.active_channel]]
+        else:
+            return
+
+        changed = False
+        for canal in channels:
+            values = getattr(canal, attribute)
+            if len(values):
+                setattr(canal, attribute, values[:0].copy())
+                changed = True
+
+        if changed:
+            if attribute == "_regressions":
+                self.current_regression = []
+            self.saved = False
+            if layer is not None:
+                update_layer()
+            self._draw()
 
     def recalculateGradients(self):
         if self.n_channels == 0:
