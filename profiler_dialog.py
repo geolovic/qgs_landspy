@@ -1282,19 +1282,24 @@ class ProfilerWindow(QMainWindow):
         if dialog.exec_() != QDialog.Accepted:
             return
 
-        channels = self.channels if dialog.scope_combo.currentIndex() == 1 else [canal]
-        for channel in channels:
+        def recalculate(channel):
             if dialog.ksn.isChecked():
                 channel.calculateGradients(dialog.ksn_spin.value(), 'ksn')
             if dialog.slope.isChecked():
                 channel.calculateGradients(dialog.slope_spin.value(), 'slp')
 
-        if self.mode == 3 and dialog.slope.isChecked():
-            self.qspin_nPoint.setValue(dialog.slope_spin.value())
-        elif self.mode == 4 and dialog.ksn.isChecked():
-            self.qspin_nPoint.setValue(dialog.ksn_spin.value())
+        if dialog.scope_combo.currentIndex() == 1:
+            self._processChannels("Recalculate gradients", recalculate)
+        else:
+            recalculate(canal)
 
-        self.saved = False
+        if self.mode == 3 and dialog.slope.isChecked():
+            self.qspin_nPoint.setValue(int(canal._slp_np))
+        elif self.mode == 4 and dialog.ksn.isChecked():
+            self.qspin_nPoint.setValue(int(canal._ksn_np))
+
+        if dialog.scope_combo.currentIndex() == 0:
+            self.saved = False
         self._draw()
 
     def calculateGradients(self):
@@ -1389,13 +1394,58 @@ class ProfilerWindow(QMainWindow):
             qm.critical(self, "Input error", "Wrong window size entered!")
             return
 
-        channels = self.channels if all_channels else [self.channels[self.active_channel]]
-        for canal in channels:
-            canal.smoothChannel(winsize=winsize)
+        if all_channels:
+            self._processChannels(title, lambda canal: canal.smoothChannel(winsize=winsize))
+        else:
+            self.channels[self.active_channel].smoothChannel(winsize=winsize)
+            self.saved = False
 
         self.maintain_scale = False
-        self.saved = False
         self._draw()
+
+    def _processChannels(self, title, process_channel):
+        total = len(self.channels)
+        progress = QProgressDialog(f"Profiles processed: 0 / {total}", "Cancel", 0, total, self)
+        progress.setWindowTitle(title)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setValue(0)
+
+        timer = QTimer(progress)
+        timer.setSingleShot(True)
+        completed = 0
+        error = None
+
+        def processNext():
+            nonlocal completed, error
+            if progress.wasCanceled():
+                return
+            self.saved = False
+            try:
+                process_channel(self.channels[completed])
+            except Exception as exc:
+                error = str(exc)
+                progress.reject()
+                return
+
+            completed += 1
+            progress.setLabelText(f"Profiles processed: {completed} / {total}")
+            progress.setValue(completed)
+            if completed == total:
+                progress.accept()
+            elif not progress.wasCanceled():
+                timer.start(0)
+
+        timer.timeout.connect(processNext)
+        progress.canceled.connect(progress.reject)
+        timer.start(0)
+        progress.exec_()
+        timer.stop()
+        progress.deleteLater()
+        if error is not None:
+            QMessageBox.critical(self, title, error)
        
     def closeEvent(self, event):
         """
