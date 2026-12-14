@@ -113,6 +113,17 @@ class ProfilerWindow(QMainWindow):
         self.qspin_nPoint.setFocusPolicy(Qt.NoFocus)
         self.qspin_nPoint.setRange(1, 200)
 
+        self.qlbl_r2 = QLabel("R² threshold:")
+        self.qspin_r2 = QDoubleSpinBox()
+        self.qspin_r2.setDecimals(4)
+        self.qspin_r2.setRange(0, 1)
+        self.qspin_r2.setSingleStep(0.01)
+        self.qspin_r2.setValue(0.98)
+        self.qspin_r2.setKeyboardTracking(False)
+        self.qcombo_r2 = QComboBox()
+        self.qcombo_r2.addItems(["None", "Show lower R2", "Discard lower R2"])
+        self._updateR2Controls()
+
         # Reset elevations
         self.qa_zReset = QAction(QIcon(self.app_path + "icons/arrow-circle.png"), "Reset Elevations", self)
 
@@ -159,6 +170,8 @@ class ProfilerWindow(QMainWindow):
 
         # Number of points (for area-slope and ksn)
         self.qa_applyNpoint.triggered.connect(self.calculateGradients)
+        self.qspin_r2.valueChanged.connect(self._updateR2)
+        self.qcombo_r2.currentIndexChanged.connect(self._updateR2)
 
         # Load, Save, Remove, Add, SaveCurrent
         self.qa_loadChannels.triggered.connect(self.loadChannels)
@@ -219,6 +232,9 @@ class ProfilerWindow(QMainWindow):
         toolbar.addAction(self.qa_applyNpoint)
         toolbar.addAction(self.qa_zReset)
         toolbar.addAction(self.qa_saveFig)
+        toolbar.addWidget(self.qlbl_r2)
+        toolbar.addWidget(self.qspin_r2)
+        toolbar.addWidget(self.qcombo_r2)
         toolbar.setStyleSheet("QToolBar{spacing:2px;}")
 
         # Connect buttosn Zoom, Pan and Home
@@ -259,6 +275,7 @@ class ProfilerWindow(QMainWindow):
         """
         This function update buttons (activate-deactivate) according the kind of profile being drawing
         """
+        self._updateR2Controls()
         # Longitudinal profile
         if self.mode == 1:
             self.qa_setRegression.setEnabled(False)
@@ -959,7 +976,10 @@ class ProfilerWindow(QMainWindow):
             ylim = self.ax.get_ylim()
         
         # In the case that many points are picked (true if the profile has several points). Take the middle one.
-        if len(event.ind) > 2:
+        indices = getattr(event.artist, "_channel_indices", None)
+        if indices is not None:
+            ind = indices[event.ind[len(event.ind) // 2]]
+        elif len(event.ind) > 2:
             ind = (event.ind[-1] + event.ind[0]) // 2
         else:
             ind = event.ind[0]
@@ -1037,11 +1057,45 @@ class ProfilerWindow(QMainWindow):
         
         self._draw()
 
+    def _updateR2Controls(self):
+        self.qspin_r2.setEnabled(self.qcombo_r2.currentIndex() != 0)
+
+    def _updateR2(self):
+        self._updateR2Controls()
+        self._draw()
+
+    def _plotVisiblePoints(self, ax, x, y, lower, pickradius, **style):
+        indices = np.flatnonzero(~lower)
+        if indices.size == 1:
+            style.setdefault("marker", ".")
+        line, = ax.plot(x[indices], y[indices], picker=True, pickradius=pickradius, **style)
+        line._channel_indices = indices
+        return np.where(lower, np.nan, y)
+
+    def _plotGradient(self, ax, x, y, r2, **style):
+        display = self.qcombo_r2.currentIndex()
+        lower = np.asarray(r2) < self.qspin_r2.value()
+        if display == 2:
+            style.setdefault("marker", ".")
+            return self._plotVisiblePoints(ax, x, y, lower, 10, **style)
+
+        ax.plot(x, y, picker=True, pickradius=10, **style)
+        if display == 1:
+            ax.plot(x[lower], y[lower], marker=".", ls="", color="red", ms=5, zorder=3)
+        return y
+
     def _draw_graph(self, ax,  canal, mode, knickpoints=True, regressions=True, showtitle=True):
         """
         Private function to draw a channel into an Axe
         """
         title = ""
+        lower = None
+        if mode in (1, 2):
+            zi = canal.getZ()
+            if self.qcombo_r2.currentIndex() != 0:
+                threshold = self.qspin_r2.value()
+                lower = (canal._r2slp < threshold) | (canal._r2ksn < threshold)
+
         if mode == 1:  # Longitudinal profile
             if showtitle:
                 title = "Longitudinal profile"
@@ -1051,13 +1105,15 @@ class ProfilerWindow(QMainWindow):
             ax.set_xlabel("Distance (m)")
             ax.set_ylabel("Elevation (m)")
             di = canal.getD()
-            zi = canal.getZ()
-            ax.plot(di, zi, c="k", lw=1.25, picker=True, pickradius=25)
+            if lower is None:
+                ax.plot(di, zi, c="k", lw=1.25, picker=True, pickradius=25)
+            else:
+                zi = self._plotVisiblePoints(ax, di, zi, lower, 25, c="k", lw=1.25)
 
             # Draw knickpoints
             if knickpoints and len(canal._kp) > 0:
                 for k in canal._kp:
-                    self.ax.plot(di[k[0]], zi[k[0]], **self.kp_types[k[1]])
+                    ax.plot(di[k[0]], zi[k[0]], **self.kp_types[k[1]])
 
         elif mode == 2:  # Chi profile
             if showtitle:
@@ -1068,8 +1124,10 @@ class ProfilerWindow(QMainWindow):
             ax.set_xlabel("$\chi$ (m)")
             ax.set_ylabel("Elevation (m)")
             chi = canal.getChi()
-            zi = canal.getZ()
-            ax.plot(chi, zi, c="k", lw=1.25, picker=True, pickradius=25)
+            if lower is None:
+                ax.plot(chi, zi, c="k", lw=1.25, picker=True, pickradius=25)
+            else:
+                zi = self._plotVisiblePoints(ax, chi, zi, lower, 25, c="k", lw=1.25)
 
             # Draw knickpoints
             if knickpoints and len(canal._kp) > 0:
@@ -1094,36 +1152,36 @@ class ProfilerWindow(QMainWindow):
         elif mode == 3:  # Area-slope profile
             if showtitle:
                 title = "Area-slope profile"
-            if canal.getName():
-                title += "  [{}]".format(canal.getName())
-            ax.set_title(title)
+                if canal.getName():
+                    title += "  [{}]".format(canal.getName())
+                ax.set_title(title)
             ax.set_xlabel("Area")
             ax.set_ylabel("Slope")
 
             # Remove the last vertex, ussually it will be a vertex in the receiver channel and can produce a fliying point
             ai = canal.getA(cells=False)[:-1]
             slp = canal.getSlope()[:-1]
-            ax.plot(ai, slp, marker=".", ls="", color="k", mfc="k", ms=5, picker=True, pickradius=10)
+            slp = self._plotGradient(ax, ai, slp, canal._r2slp[:-1], marker=".", ls="", color="k", mfc="k", ms=5)
             ax.set_xscale("log")
             ax.set_yscale("log")
 
             # Draw knickpoints
             if knickpoints and len(canal._kp) > 0:
                 for k in canal._kp:
-                    ax.plot(ai[k[0]], slp[k[0]], **self.kp_types[k[1]])
+                    if k[0] < len(ai):
+                        ax.plot(ai[k[0]], slp[k[0]], **self.kp_types[k[1]])
 
         elif mode == 4:  # ksn profile
             if showtitle:
                 title = "Ksn profile"
-            if canal.getName():
-                title += "  [{}]".format(canal.getName())
-            ax.set_title(title)
-            ax.set_title(title)
+                if canal.getName():
+                    title += "  [{}]".format(canal.getName())
+                ax.set_title(title)
             ax.set_xlabel("Distance (m)")
             ax.set_ylabel("ksn")
             di = canal.getD()
             ksn = canal.getKsn()
-            ax.plot(di, ksn, c="k", lw=1.25, picker=True, pickradius=10)
+            ksn = self._plotGradient(ax, di, ksn, canal._r2ksn, c="k", lw=1.25)
 
             # Draw knickpoints
             if knickpoints and len(canal._kp) > 0:
