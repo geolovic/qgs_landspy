@@ -113,7 +113,7 @@ class ProfilerWindow(QMainWindow):
         self.qspin_nPoint.setFocusPolicy(Qt.NoFocus)
         self.qspin_nPoint.setRange(1, 200)
 
-        self.qlbl_r2 = QLabel("R² threshold:")
+        self.qlbl_r2 = QLabel("R2")
         self.qspin_r2 = QDoubleSpinBox()
         self.qspin_r2.setDecimals(4)
         self.qspin_r2.setRange(0, 1)
@@ -1181,7 +1181,7 @@ class ProfilerWindow(QMainWindow):
             ax.set_ylabel("ksn")
             di = canal.getD()
             ksn = canal.getKsn()
-            ksn = self._plotGradient(ax, di, ksn, canal._r2ksn, c="k", lw=1.25)
+            ksn = self._plotGradient(ax, di, ksn, canal._r2ksn, c="k", lw=1.25, marker="None")
 
             # Draw knickpoints
             if knickpoints and len(canal._kp) > 0:
